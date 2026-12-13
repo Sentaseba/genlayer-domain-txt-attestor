@@ -56,7 +56,7 @@ config/feature-flag proofs, "verified publisher" badges.
 |---|---|---|
 | `attest(domain, token)` | write | Fetches + consensus + stores; returns attestation JSON |
 | `is_verified(domain, token)` | view | `True` only if a stored attestation verified |
-| `get_attestation(domain, token)` | view | Full record: status, AD, records, resolver, attester, time |
+| `get_attestation(domain, token)` | view | Full record: status, AD, records, resolver, attester |
 | `get_total_attestations()` | view | Counter |
 | `get_purpose()` | view | Self-description |
 
@@ -74,9 +74,12 @@ genlayer deploy --contract contracts/domain_txt_attestor.py --fees "$(genlayer e
 
 ## Deployment (Studionet)
 
-See the submission package for the live address and the proof transaction
-(`attest("example.com", "v=spf1")` — wait, tokens may not contain spaces;
-the proof uses the exact published record segment documented there).
+- Contract: `0xC0F88DbD97A88Fb97ECAbA5F4fD595B5D2bcE3fc`
+- Deploy tx: `0xe103a042ea4030de059ef54fba33974e533a785b08c841383a5bc7ee27cc5e3e` (ACCEPTED)
+- Proof: `attest("_dmarc.google.com", "p=reject")` ACCEPTED;
+  `is_verified(...)` returns `true`, stored record
+  `v=DMARC1; p=reject; rua=mailto:mailauth-reports@google.com`.
+- Explorer: https://explorer-studio.genlayer.com/address/0xC0F88DbD97A88Fb97ECAbA5F4fD595B5D2bcE3fc
 
 ## Limits, honestly
 
@@ -85,5 +88,5 @@ the proof uses the exact published record segment documented there).
   censorship would affect leader and validators alike. A future version
   can cross-check two resolvers and require agreement.
 - Attestations are point-in-time: removing the TXT record later does not
-  rewrite history. Re-attest to refresh; check `attested_at`.
+  rewrite history. Re-attest to refresh; re-attest to refresh the record.
 - Max 20 records stored, 512 chars each — plenty for challenge tokens.

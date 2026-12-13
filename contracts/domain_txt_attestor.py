@@ -1,7 +1,9 @@
-# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
-from genlayer import *
+# v0.4.0
+# { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
+import genlayer as gl
+from genlayer.types import *
+from genlayer.storage import TreeMap
 import json
-from datetime import datetime, timezone
 
 # ---------------------------------------------------------------------------
 # DomainTxtAttestor — a reusable Intelligent Contract primitive.
@@ -42,7 +44,7 @@ PURPOSE = (
 )
 
 
-class DomainTxtAttestor(gl.Contract):
+class DomainTxtAttestor(gl.contract.Contract):
     total_attestations: u256
     attestations: TreeMap[str, str]
 
@@ -84,18 +86,6 @@ class DomainTxtAttestor(gl.Contract):
 
     def _key(self, domain: str, token: str) -> str:
         return domain + "|" + token
-
-    def _tx_timestamp(self) -> int:
-        try:
-            raw = gl.message_raw.get("datetime")
-            if raw:
-                dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return int(dt.timestamp())
-        except Exception:
-            pass
-        return 0
 
     # -- reduction ----------------------------------------------------------
     def _normalise_record(self, data: str) -> str:
@@ -175,10 +165,10 @@ class DomainTxtAttestor(gl.Contract):
         domain = self._clean_domain(domain)
         token = token.strip()
         if not self._valid_domain(domain):
-            raise gl.vm.UserError("domain must be a plain DNS name")
+            raise gl.vm.UserError("[EXPECTED] domain must be a plain DNS name")
         if not self._valid_token(token):
             raise gl.vm.UserError(
-                "token must be 8-255 chars with no spaces or quotes")
+                "[EXPECTED] token must be 8-255 chars with no spaces or quotes")
         key = self._key(domain, token)
 
         def leader_fn() -> dict:
@@ -211,7 +201,7 @@ class DomainTxtAttestor(gl.Contract):
                     return False
             return True
 
-        outcome = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
+        outcome = gl.vm.run_nondet(leader_fn, validator_fn)
         record = {
             "domain": domain, "token": token,
             "status": outcome["status"], "ad": outcome["ad"],
@@ -220,7 +210,6 @@ class DomainTxtAttestor(gl.Contract):
             "verified": outcome["verified"],
             "resolver": "dns.google",
             "attested_by": str(gl.message.sender_address),
-            "attested_at": self._tx_timestamp(),
         }
         record_json = json.dumps(record)
         self.attestations[key] = record_json
@@ -235,7 +224,7 @@ class DomainTxtAttestor(gl.Contract):
             return self.attestations[key]
         except Exception:
             raise gl.vm.UserError(
-                "No attestation recorded for this domain and token yet")
+                "[EXPECTED] No attestation recorded for this domain and token yet")
 
     @gl.public.view
     def is_verified(self, domain: str, token: str) -> bool:

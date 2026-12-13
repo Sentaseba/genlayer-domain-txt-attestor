@@ -4,13 +4,18 @@ import sys, types, importlib.util, pathlib
 
 gl = types.SimpleNamespace()
 class Contract: pass
-gl.Contract = Contract
+gl.contract = types.SimpleNamespace(Contract=Contract)
 gl.public = types.SimpleNamespace(write=lambda f: f, view=lambda f: f)
 gl.vm = types.SimpleNamespace(UserError=Exception, Return=object)
 mod = types.ModuleType("genlayer")
-mod.gl = gl; mod.u256 = int; mod.TreeMap = dict
-mod.__all__ = ["gl", "u256", "TreeMap"]
+mod.__dict__.update(gl.__dict__)
+types_mod = types.ModuleType("genlayer.types")
+types_mod.u256 = int; types_mod.__all__ = ["u256"]
+storage_mod = types.ModuleType("genlayer.storage")
+storage_mod.TreeMap = dict
 sys.modules["genlayer"] = mod
+sys.modules["genlayer.types"] = types_mod
+sys.modules["genlayer.storage"] = storage_mod
 
 path = (pathlib.Path(__file__).parent.parent / "contracts"
         / "domain_txt_attestor.py")
