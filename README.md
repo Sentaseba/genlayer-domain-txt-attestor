@@ -1,0 +1,89 @@
+# DomainTxtAttestor — GenLayer Intelligent Contract primitive
+
+Prove control of a domain **without a trusted backend**.
+
+Every builder who needs "this wallet controls that domain" today runs a
+server that checks a DNS TXT record — and everyone else must trust that
+server's database. The checker becomes the certifier. `DomainTxtAttestor`
+removes the certifier: the check itself happens inside an Intelligent
+Contract, under validator consensus.
+
+## How it works
+
+1. The domain owner publishes a challenge token in a TXT record, either as
+   the whole record (`abc123token`), as `key=value`
+   (`gl-verify=abc123token`), or as a `;`-separated segment.
+2. Anyone calls `attest(domain, token)`.
+3. The leader validator fetches the live TXT set from an authoritative
+   DNS-over-HTTPS resolver (Google Public DNS, `dns.google/resolve`) and
+   reduces it deterministically: quoted chunks joined, records
+   de-duplicated and sorted, DNS status and the DNSSEC **AD** flag kept.
+4. Every validator independently re-fetches and must agree on the reduced
+   **facts** — status, AD flag, exact record set, token presence, verdict —
+   before anything is stored (Equivalence Principle). Validators also
+   enforce self-consistency: `verified` must follow from the leader's own
+   records. TTLs are deliberately excluded from the agreed facts because
+   they tick down between fetches; consensus is over facts, not formatting.
+5. The stored attestation is public and queryable forever:
+   `is_verified(domain, token)` / `get_attestation(domain, token)`.
+
+No LLM is used anywhere. The non-deterministic input is an authoritative
+DNS answer, reduced in code — a verdict here is a fact, not an opinion.
+
+## Why this needs GenLayer
+
+- A deterministic contract cannot read DNS at all.
+- A single oracle or backend checker just moves the trust problem: its
+  operator becomes the certifier who can lie or be compromised.
+- Only validator consensus over an independently re-fetched authoritative
+  document makes the attestation trustless and reusable by other contracts.
+
+## Reuse it in your app
+
+Deploy once (or use the Studionet deployment below), then gate on the view:
+
+```python
+# In another Intelligent Contract, or from any client:
+verified = attestor.is_verified("example.com", "abc123token")
+```
+
+Use cases: domain-ownership claims, allowlists, anti-sybil gates,
+config/feature-flag proofs, "verified publisher" badges.
+
+### Interface
+
+| Method | Type | Notes |
+|---|---|---|
+| `attest(domain, token)` | write | Fetches + consensus + stores; returns attestation JSON |
+| `is_verified(domain, token)` | view | `True` only if a stored attestation verified |
+| `get_attestation(domain, token)` | view | Full record: status, AD, records, resolver, attester, time |
+| `get_total_attestations()` | view | Counter |
+| `get_purpose()` | view | Self-description |
+
+Token rules: 8–255 chars, no spaces/quotes. Domain rules: plain DNS name
+(subdomains and `_dmarc`-style labels allowed).
+
+## Develop
+
+```bash
+genvm-lint check contracts/domain_txt_attestor.py   # must pass before submit
+python3 tests/test_domain_txt_attestor.py           # stubbed-GenVM unit tests
+genlayer network set studionet
+genlayer deploy --contract contracts/domain_txt_attestor.py --fees "$(genlayer estimate-fees --json)"
+```
+
+## Deployment (Studionet)
+
+See the submission package for the live address and the proof transaction
+(`attest("example.com", "v=spf1")` — wait, tokens may not contain spaces;
+the proof uses the exact published record segment documented there).
+
+## Limits, honestly
+
+- One resolver (Google Public DNS). Validators re-fetch independently, so
+  no single validator can forge a record set, but resolver-level
+  censorship would affect leader and validators alike. A future version
+  can cross-check two resolvers and require agreement.
+- Attestations are point-in-time: removing the TXT record later does not
+  rewrite history. Re-attest to refresh; check `attested_at`.
+- Max 20 records stored, 512 chars each — plenty for challenge tokens.

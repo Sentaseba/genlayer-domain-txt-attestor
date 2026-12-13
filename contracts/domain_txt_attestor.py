@@ -1,0 +1,255 @@
+# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
+from genlayer import *
+import json
+from datetime import datetime, timezone
+
+# ---------------------------------------------------------------------------
+# DomainTxtAttestor — a reusable Intelligent Contract primitive.
+#
+# Problem every builder hits: "prove this wallet controls that domain."
+# Today the answer is a trusted backend: a server checks a DNS TXT record
+# and other contracts/users must trust that server's database. The checker
+# becomes the certifier, and the certifier can lie, be compromised, or die.
+#
+# This primitive removes the certifier. Anyone calls attest(domain, token)
+# after publishing `token` in a TXT record. The contract reads the live TXT
+# set from an authoritative DNS-over-HTTPS resolver (Google Public DNS),
+# reduces the answer deterministically (normalise, de-duplicate, sort), and
+# GenLayer validators must independently re-fetch and agree on the reduced
+# facts — DNS status, DNSSEC AD flag, the exact record set, and whether the
+# challenge token is present — before anything is stored. Consensus is over
+# facts, never over formatting: TTLs (which tick down between fetches) are
+# deliberately excluded from the agreed facts.
+#
+# Reuse: deploy once, then any app can gate on is_verified(domain, token)
+# — domain-ownership claims, allowlists, config proofs, anti-sybil checks —
+# without running or trusting an off-chain checker. No LLM is used: the
+# non-deterministic input is an authoritative DNS answer, reduced in code.
+# ---------------------------------------------------------------------------
+
+DOH_RESOLVER = "https://dns.google/resolve"
+TXT_TYPE = 16
+MAX_RECORDS = 20
+MAX_RECORD_LEN = 512
+PURPOSE = (
+    "DomainTxtAttestor is a reusable primitive that proves control of a "
+    "domain without a trusted backend. Publish a challenge token in a DNS "
+    "TXT record, call attest(domain, token), and GenLayer validators "
+    "independently re-fetch the live TXT set from an authoritative "
+    "DNS-over-HTTPS resolver and agree on the reduced facts before the "
+    "attestation is stored. Other contracts and apps gate on "
+    "is_verified(domain, token)."
+)
+
+
+class DomainTxtAttestor(gl.Contract):
+    total_attestations: u256
+    attestations: TreeMap[str, str]
+
+    def __init__(self):
+        self.total_attestations = u256(0)
+
+    # -- validation ---------------------------------------------------------
+    def _clean_domain(self, domain: str) -> str:
+        d = domain.strip().strip('"').strip("'").strip().lower().rstrip(".")
+        return d
+
+    def _valid_domain(self, d: str) -> bool:
+        if len(d) < 4 or len(d) > 253 or "." not in d:
+            return False
+        labels = d.split(".")
+        for label in labels:
+            if len(label) == 0 or len(label) > 63:
+                return False
+            if label.startswith("-") or label.endswith("-"):
+                return False
+            for ch in label:
+                if not (ch.isalnum() or ch in "-_"):
+                    return False
+        tld = labels[-1]
+        if len(tld) < 2:
+            return False
+        for ch in tld:
+            if not ch.isalpha():
+                return False
+        return True
+
+    def _valid_token(self, token: str) -> bool:
+        if len(token) < 8 or len(token) > 255:
+            return False
+        for ch in token:
+            if ch in ' \t\n\r"\\':
+                return False
+        return True
+
+    def _key(self, domain: str, token: str) -> str:
+        return domain + "|" + token
+
+    def _tx_timestamp(self) -> int:
+        try:
+            raw = gl.message_raw.get("datetime")
+            if raw:
+                dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp())
+        except Exception:
+            pass
+        return 0
+
+    # -- reduction ----------------------------------------------------------
+    def _normalise_record(self, data: str) -> str:
+        # DoH returns TXT data as quoted chunks: "\"part1\" \"part2\"".
+        # Join chunks, strip quotes, collapse whitespace deterministically.
+        text = str(data).strip()
+        if '"' in text:
+            parts = []
+            for chunk in text.split('"'):
+                chunk = chunk.strip()
+                if chunk:
+                    parts.append(chunk)
+            text = "".join(parts)
+        return " ".join(text.split())[:MAX_RECORD_LEN]
+
+    def _token_present(self, records, token: str) -> bool:
+        for record in records:
+            if record == token:
+                return True
+            # key=value form, e.g. "gl-verify=<token>"
+            if record.endswith("=" + token):
+                return True
+            for segment in record.split(";"):
+                if segment.strip() == token:
+                    return True
+        return False
+
+    def _reduce(self, payload, token: str) -> dict:
+        reduced = {
+            "status": -1, "ad": False, "records": [],
+            "contains_token": False, "verified": False,
+        }
+        if not isinstance(payload, dict) or "Status" not in payload:
+            return reduced
+        try:
+            status = int(payload.get("Status"))
+        except Exception:
+            return reduced
+        reduced["status"] = status
+        reduced["ad"] = payload.get("AD") is True
+        records = []
+        answers = payload.get("Answer")
+        if isinstance(answers, list):
+            for answer in answers:
+                if not isinstance(answer, dict):
+                    continue
+                if answer.get("type") != TXT_TYPE:
+                    continue
+                record = self._normalise_record(str(answer.get("data") or ""))
+                if record and record not in records:
+                    records.append(record)
+        records.sort()
+        reduced["records"] = records[:MAX_RECORDS]
+        reduced["contains_token"] = self._token_present(
+            reduced["records"], token)
+        reduced["verified"] = status == 0 and reduced["contains_token"]
+        return reduced
+
+    def _fetch_and_reduce(self, domain: str, token: str) -> dict:
+        url = DOH_RESOLVER + "?name=" + domain + "&type=TXT"
+        try:
+            body = gl.nondet.web.render(url, mode="text")
+        except Exception:
+            # A failed read proves nothing about the domain.
+            return self._reduce(None, token)
+        if body is None:
+            return self._reduce(None, token)
+        try:
+            payload = json.loads(str(body))
+        except Exception:
+            return self._reduce(None, token)
+        return self._reduce(payload, token)
+
+    # -- write ---------------------------------------------------------------
+    @gl.public.write
+    def attest(self, domain: str, token: str) -> str:
+        domain = self._clean_domain(domain)
+        token = token.strip()
+        if not self._valid_domain(domain):
+            raise gl.vm.UserError("domain must be a plain DNS name")
+        if not self._valid_token(token):
+            raise gl.vm.UserError(
+                "token must be 8-255 chars with no spaces or quotes")
+        key = self._key(domain, token)
+
+        def leader_fn() -> dict:
+            return self._fetch_and_reduce(domain, token)
+
+        def validator_fn(leader_result) -> bool:
+            if not isinstance(leader_result, gl.vm.Return):
+                return False
+            data = leader_result.calldata
+            if not isinstance(data, dict):
+                return False
+            if not isinstance(data.get("records"), list):
+                return False
+            # Self-consistency: the verdict must follow from the leader's
+            # own reduced facts, not merely be well-formed.
+            expect_contains = self._token_present(data["records"], token)
+            if data.get("contains_token") is not expect_contains:
+                return False
+            expect_verified = data.get("status") == 0 and expect_contains
+            if data.get("verified") is not expect_verified:
+                return False
+            # Independent re-fetch: agree on facts, not formatting.
+            try:
+                mine = self._fetch_and_reduce(domain, token)
+            except Exception:
+                return False
+            for field in ("status", "ad", "records",
+                          "contains_token", "verified"):
+                if mine.get(field) != data.get(field):
+                    return False
+            return True
+
+        outcome = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
+        record = {
+            "domain": domain, "token": token,
+            "status": outcome["status"], "ad": outcome["ad"],
+            "records": outcome["records"],
+            "contains_token": outcome["contains_token"],
+            "verified": outcome["verified"],
+            "resolver": "dns.google",
+            "attested_by": str(gl.message.sender_address),
+            "attested_at": self._tx_timestamp(),
+        }
+        record_json = json.dumps(record)
+        self.attestations[key] = record_json
+        self.total_attestations = self.total_attestations + u256(1)
+        return record_json
+
+    # -- views -----------------------------------------------------------------
+    @gl.public.view
+    def get_attestation(self, domain: str, token: str) -> str:
+        key = self._key(self._clean_domain(domain), token.strip())
+        try:
+            return self.attestations[key]
+        except Exception:
+            raise gl.vm.UserError(
+                "No attestation recorded for this domain and token yet")
+
+    @gl.public.view
+    def is_verified(self, domain: str, token: str) -> bool:
+        key = self._key(self._clean_domain(domain), token.strip())
+        try:
+            record = json.loads(self.attestations[key])
+        except Exception:
+            return False
+        return record.get("verified") is True
+
+    @gl.public.view
+    def get_total_attestations(self) -> u256:
+        return self.total_attestations
+
+    @gl.public.view
+    def get_purpose(self) -> str:
+        return PURPOSE
