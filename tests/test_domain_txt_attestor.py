@@ -58,4 +58,14 @@ assert c._clean_domain(" Example.COM. ") == "example.com"
 assert c._valid_token("abc123token")
 assert not c._valid_token("short")
 assert not c._valid_token("has space token")
-print("OK: 20 checks passed")
+
+# Steward regression (rejected 16 Dec 2026): whitespace inside quoted
+# chunks is part of the published value. "hello " + "world" must stay
+# "hello world" and must never verify the unpublished token helloworld.
+spaced = {"Status": 0, "AD": False, "Answer": [
+    {"type": 16, "TTL": 60, "data": "\"hello \" \"world\""}]}
+r3 = c._reduce(spaced, "helloworld")
+assert r3["records"] == ["hello world"], r3
+assert r3["contains_token"] is False and r3["verified"] is False
+assert c._normalise_record("\"a  b\" \" c \"") == "a  b c "
+print("OK: 24 checks passed")

@@ -16,8 +16,10 @@ Contract, under validator consensus.
 2. Anyone calls `attest(domain, token)`.
 3. The leader validator fetches the live TXT set from an authoritative
    DNS-over-HTTPS resolver (Google Public DNS, `dns.google/resolve`) and
-   reduces it deterministically: quoted chunks joined, records
-   de-duplicated and sorted, DNS status and the DNSSEC **AD** flag kept.
+   reduces it deterministically: quoted chunks joined with whitespace
+   inside quotes preserved exactly (only separators outside quotes are
+   discarded), records de-duplicated and sorted, DNS status and the
+   DNSSEC **AD** flag kept.
 4. Every validator independently re-fetches and must agree on the reduced
    **facts** — status, AD flag, exact record set, token presence, verdict —
    before anything is stored (Equivalence Principle). Validators also

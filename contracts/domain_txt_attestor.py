@@ -89,17 +89,32 @@ class DomainTxtAttestor(gl.contract.Contract):
 
     # -- reduction ----------------------------------------------------------
     def _normalise_record(self, data: str) -> str:
-        # DoH returns TXT data as quoted chunks: "\"part1\" \"part2\"".
-        # Join chunks, strip quotes, collapse whitespace deterministically.
-        text = str(data).strip()
-        if '"' in text:
-            parts = []
-            for chunk in text.split('"'):
-                chunk = chunk.strip()
-                if chunk:
-                    parts.append(chunk)
-            text = "".join(parts)
-        return " ".join(text.split())[:MAX_RECORD_LEN]
+        # DoH returns TXT data as quoted chunks: "\"hello \" \"world\"".
+        # Preserve every character inside quotes exactly, including
+        # whitespace; discard only the quote marks and the separators
+        # between chunks. Erasing inner whitespace would turn the
+        # published value "hello world" into "helloworld" and verify a
+        # token that was never published.
+        text = str(data)
+        if '"' not in text:
+            return text.strip()[:MAX_RECORD_LEN]
+        parts = []
+        in_quotes = False
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\\" and in_quotes and i + 1 < len(text):
+                parts.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_quotes = not in_quotes
+                i += 1
+                continue
+            if in_quotes:
+                parts.append(ch)
+            i += 1
+        return "".join(parts)[:MAX_RECORD_LEN]
 
     def _token_present(self, records, token: str) -> bool:
         for record in records:
