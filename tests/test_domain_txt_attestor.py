@@ -68,4 +68,24 @@ r3 = c._reduce(spaced, "helloworld")
 assert r3["records"] == ["hello world"], r3
 assert r3["contains_token"] is False and r3["verified"] is False
 assert c._normalise_record("\"a  b\" \" c \"") == "a  b c "
-print("OK: 24 checks passed")
+# Steward regression (rejected 17 Dec 2026): a multi-chunk TXT value
+# longer than 512 chars whose first 512 chars end in "=token" must NOT
+# verify that token when the full value continues past it. Matching
+# happens on the complete normalised value; truncation is storage-only.
+tok = "abc123token"
+prefix = "x" * (512 - len("=" + tok))
+long_value = prefix + "=" + tok + "TRAILING"
+assert len(long_value) > 512 and long_value[:512].endswith("=" + tok)
+longp = {"Status": 0, "AD": False, "Answer": [
+    {"type": 16, "TTL": 60,
+     "data": '"' + long_value[:255] + '" "' + long_value[255:] + '"'}]}
+r4 = c._reduce(longp, tok)
+assert r4["contains_token"] is False and r4["verified"] is False, r4
+assert len(r4["records"][0]) == 512  # stored copy still truncated
+# A genuinely published long key=value record still verifies.
+real_long = "k" * 600 + "=" + tok
+realp = {"Status": 0, "AD": False, "Answer": [
+    {"type": 16, "TTL": 60,
+     "data": '"' + real_long[:255] + '" "' + real_long[255:] + '"'}]}
+assert c._reduce(realp, tok)["verified"] is True
+print("OK: 28 checks passed")

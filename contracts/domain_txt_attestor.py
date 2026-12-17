@@ -1,4 +1,4 @@
-# v0.4.0
+# v0.5.0
 # { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
 import genlayer as gl
 from genlayer.types import *
@@ -95,9 +95,13 @@ class DomainTxtAttestor(gl.contract.Contract):
         # between chunks. Erasing inner whitespace would turn the
         # published value "hello world" into "helloworld" and verify a
         # token that was never published.
+        # Return the COMPLETE normalised value. Truncation happens only
+        # when records are prepared for storage, after token matching:
+        # truncating first could cut a longer value at a point that
+        # fabricates an "=token" suffix the full value never had.
         text = str(data)
         if '"' not in text:
-            return text.strip()[:MAX_RECORD_LEN]
+            return text.strip()
         parts = []
         in_quotes = False
         i = 0
@@ -114,7 +118,7 @@ class DomainTxtAttestor(gl.contract.Contract):
             if in_quotes:
                 parts.append(ch)
             i += 1
-        return "".join(parts)[:MAX_RECORD_LEN]
+        return "".join(parts)
 
     def _token_present(self, records, token: str) -> bool:
         for record in records:
@@ -153,9 +157,11 @@ class DomainTxtAttestor(gl.contract.Contract):
                 if record and record not in records:
                     records.append(record)
         records.sort()
-        reduced["records"] = records[:MAX_RECORDS]
-        reduced["contains_token"] = self._token_present(
-            reduced["records"], token)
+        # Match against the complete normalised values first; only the
+        # stored copy is truncated to MAX_RECORD_LEN per record.
+        reduced["contains_token"] = self._token_present(records, token)
+        reduced["records"] = [r[:MAX_RECORD_LEN]
+                              for r in records[:MAX_RECORDS]]
         reduced["verified"] = status == 0 and reduced["contains_token"]
         return reduced
 
@@ -197,12 +203,12 @@ class DomainTxtAttestor(gl.contract.Contract):
                 return False
             if not isinstance(data.get("records"), list):
                 return False
-            # Self-consistency: the verdict must follow from the leader's
-            # own reduced facts, not merely be well-formed.
-            expect_contains = self._token_present(data["records"], token)
-            if data.get("contains_token") is not expect_contains:
-                return False
-            expect_verified = data.get("status") == 0 and expect_contains
+            # Self-consistency of the verdict fields. contains_token is
+            # matched on complete values before storage truncation, so
+            # it cannot be recomputed from the truncated stored records;
+            # the independent re-fetch below is what validates it.
+            expect_verified = (data.get("status") == 0
+                               and data.get("contains_token") is True)
             if data.get("verified") is not expect_verified:
                 return False
             # Independent re-fetch: agree on facts, not formatting.

@@ -91,4 +91,4 @@ genlayer deploy --contract contracts/domain_txt_attestor.py --fees "$(genlayer e
   can cross-check two resolvers and require agreement.
 - Attestations are point-in-time: removing the TXT record later does not
   rewrite history. Re-attest to refresh; re-attest to refresh the record.
-- Max 20 records stored, 512 chars each — plenty for challenge tokens.
+- Token matching runs on the complete normalised TXT value; only the stored copy is truncated (max 20 records, 512 chars each), so truncation can never fabricate a match.
