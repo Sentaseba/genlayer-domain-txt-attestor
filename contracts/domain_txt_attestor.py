@@ -1,4 +1,4 @@
-# v0.5.0
+# v0.6.0
 # { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
 import genlayer as gl
 from genlayer.types import *
@@ -13,8 +13,13 @@ import json
 # and other contracts/users must trust that server's database. The checker
 # becomes the certifier, and the certifier can lie, be compromised, or die.
 #
-# This primitive removes the certifier. Anyone calls attest(domain, token)
-# after publishing `token` in a TXT record. The contract reads the live TXT
+# This primitive removes the certifier. The wallet that controls the
+# domain publishes a TXT record binding the domain to its own address,
+# `genlayer-attest=<wallet address>`, then that same wallet calls
+# attest(domain, "genlayer-attest=<wallet address>"). A token readable
+# by everyone proves nothing on its own: the contract rejects any call
+# whose token does not name the calling wallet (gl.message.sender_address),
+# so a stranger who merely reads the public TXT record cannot attest. The contract reads the live TXT
 # set from an authoritative DNS-over-HTTPS resolver (Google Public DNS),
 # reduces the answer deterministically (normalise, de-duplicate, sort), and
 # GenLayer validators must independently re-fetch and agree on the reduced
@@ -35,8 +40,10 @@ MAX_RECORDS = 20
 MAX_RECORD_LEN = 512
 PURPOSE = (
     "DomainTxtAttestor is a reusable primitive that proves control of a "
-    "domain without a trusted backend. Publish a challenge token in a DNS "
-    "TXT record, call attest(domain, token), and GenLayer validators "
+    "domain without a trusted backend. Publish "
+    "genlayer-attest=<your wallet address> in a DNS TXT record and call "
+    "attest(domain, token) from that same wallet; calls whose token does "
+    "not name the calling wallet are rejected. GenLayer validators "
     "independently re-fetch the live TXT set from an authoritative "
     "DNS-over-HTTPS resolver and agree on the reduced facts before the "
     "attestation is stored. Other contracts and apps gate on "
@@ -83,6 +90,19 @@ class DomainTxtAttestor(gl.contract.Contract):
             if ch in ' \t\n\r"\\':
                 return False
         return True
+
+    def _token_bound_to_sender(self, token: str, sender: str) -> bool:
+        # Reviewer regression (rejected 20 Dec 2026): a publicly readable
+        # token must not let a different wallet attest. The token must
+        # name the calling wallet exactly, in the form
+        # "genlayer-attest=<sender address>"; address case is ignored,
+        # nothing else is. A token with no address, or another wallet's
+        # address, is rejected before any DNS fetch.
+        prefix = "genlayer-attest="
+        if not token.lower().startswith(prefix):
+            return False
+        named = token[len(prefix):].strip().lower()
+        return named == str(sender).strip().lower() and len(named) == 42
 
     def _key(self, domain: str, token: str) -> str:
         return domain + "|" + token
@@ -190,6 +210,12 @@ class DomainTxtAttestor(gl.contract.Contract):
         if not self._valid_token(token):
             raise gl.vm.UserError(
                 "[EXPECTED] token must be 8-255 chars with no spaces or quotes")
+        sender = str(gl.message.sender_address)
+        if not self._token_bound_to_sender(token, sender):
+            raise gl.vm.UserError(
+                "[EXPECTED] token must be genlayer-attest=<your wallet "
+                "address> and the TXT record must publish that binding; "
+                "a token naming another wallet cannot attest")
         key = self._key(domain, token)
 
         def leader_fn() -> dict:
@@ -230,7 +256,8 @@ class DomainTxtAttestor(gl.contract.Contract):
             "contains_token": outcome["contains_token"],
             "verified": outcome["verified"],
             "resolver": "dns.google",
-            "attested_by": str(gl.message.sender_address),
+            "attested_by": sender,
+            "bound_sender": sender.lower(),
         }
         record_json = json.dumps(record)
         self.attestations[key] = record_json

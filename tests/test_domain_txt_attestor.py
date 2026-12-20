@@ -89,3 +89,32 @@ realp = {"Status": 0, "AD": False, "Answer": [
      "data": '"' + real_long[:255] + '" "' + real_long[255:] + '"'}]}
 assert c._reduce(realp, tok)["verified"] is True
 print("OK: 28 checks passed")
+
+# Reviewer regression (rejected 20 Dec 2026): a wallet that did not
+# publish the TXT record must not attest with the publicly readable
+# token. The token must name the calling wallet exactly.
+A = "0x1111111111111111111111111111111111111111"
+B = "0x2222222222222222222222222222222222222222"
+tok_a = "genlayer-attest=" + A
+assert c._token_bound_to_sender(tok_a, A) is True
+assert c._token_bound_to_sender(tok_a, B) is False  # stranger replays token
+assert c._token_bound_to_sender("abc123token", A) is False  # no address
+assert c._token_bound_to_sender("genlayer-attest=", A) is False
+# Address case is ignored (checksummed sender, lowercase token and vv).
+A_cs = "0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa"
+assert c._token_bound_to_sender("genlayer-attest=" + A_cs.lower(), A_cs)
+assert c._token_bound_to_sender("genlayer-attest=" + A_cs, A_cs.lower())
+assert not c._token_bound_to_sender("genlayer-attest=" + A_cs, B)
+# Wallet A with the binding published in TXT verifies end to end.
+bound = {"Status": 0, "AD": False, "Answer": [
+    {"type": 16, "TTL": 60, "data": '"' + tok_a + '"'}]}
+assert c._reduce(bound, tok_a)["verified"] is True
+# Binding at the end of a multi-chunk >512 value still verifies, and
+# the stored copy stays truncated.
+long_bound = "k" * 600 + ";" + tok_a
+lb = {"Status": 0, "AD": False, "Answer": [
+    {"type": 16, "TTL": 60,
+     "data": '"' + long_bound[:255] + '" "' + long_bound[255:] + '"'}]}
+rlb = c._reduce(lb, tok_a)
+assert rlb["verified"] is True and len(rlb["records"][0]) == 512, rlb
+print("OK: wallet-binding regression passed")

@@ -10,10 +10,13 @@ Contract, under validator consensus.
 
 ## How it works
 
-1. The domain owner publishes a challenge token in a TXT record, either as
-   the whole record (`abc123token`), as `key=value`
-   (`gl-verify=abc123token`), or as a `;`-separated segment.
-2. Anyone calls `attest(domain, token)`.
+1. The domain owner publishes a TXT record binding the domain to their
+   wallet: `genlayer-attest=<wallet address>` (whole record or a
+   `;`-separated segment).
+2. That same wallet calls `attest(domain, "genlayer-attest=<wallet>")`.
+   The contract rejects any call whose token does not name the calling
+   wallet (`gl.message.sender_address`), so a stranger who merely reads
+   the public TXT record cannot attest a domain they do not control.
 3. The leader validator fetches the live TXT set from an authoritative
    DNS-over-HTTPS resolver (Google Public DNS, `dns.google/resolve`) and
    reduces it deterministically: quoted chunks joined with whitespace
@@ -46,7 +49,7 @@ Deploy once (or use the Studionet deployment below), then gate on the view:
 
 ```python
 # In another Intelligent Contract, or from any client:
-verified = attestor.is_verified("example.com", "abc123token")
+verified = attestor.is_verified("example.com", "genlayer-attest=0xYourWallet")
 ```
 
 Use cases: domain-ownership claims, allowlists, anti-sybil gates,
@@ -62,7 +65,7 @@ config/feature-flag proofs, "verified publisher" badges.
 | `get_total_attestations()` | view | Counter |
 | `get_purpose()` | view | Self-description |
 
-Token rules: 8–255 chars, no spaces/quotes. Domain rules: plain DNS name
+Token rules: exactly `genlayer-attest=<calling wallet address>` (address case ignored); any other token is rejected before the DNS fetch. Domain rules: plain DNS name
 (subdomains and `_dmarc`-style labels allowed).
 
 ## Develop
