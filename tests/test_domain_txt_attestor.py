@@ -32,10 +32,12 @@ payload = {"Status": 0, "AD": True, "Answer": [
     {"name": "example.com.", "type": 16, "TTL": 300,
      "data": "\"v=spf1 -all\""},  # duplicate must collapse
 ]}
-r = c._reduce(payload, "abc123token")
+r = c._reduce(payload, "gl-verify=abc123token")
 assert r["status"] == 0 and r["ad"] is True
 assert r["records"] == ["gl-verify=abc123token", "v=spf1 -all"], r
 assert r["contains_token"] is True and r["verified"] is True
+# Suffix alone never verifies (steward rejection 27 Dec 2026).
+assert c._reduce(payload, "abc123token")["verified"] is False
 
 r2 = c._reduce(payload, "missing-token")
 assert r2["contains_token"] is False and r2["verified"] is False
@@ -43,7 +45,7 @@ assert r2["contains_token"] is False and r2["verified"] is False
 # Chunked TXT joins; NXDOMAIN / garbage never verifies.
 chunked = {"Status": 0, "AD": False, "Answer": [
     {"type": 16, "TTL": 60, "data": "\"gl-verify=abc\" \"123token\""}]}
-assert c._reduce(chunked, "abc123token")["verified"] is True
+assert c._reduce(chunked, "gl-verify=abc123token")["verified"] is True
 assert c._reduce({"Status": 3}, "abc123token")["verified"] is False
 assert c._reduce(None, "abc123token")["status"] == -1
 assert c._reduce("garbage", "abc123token")["verified"] is False
@@ -82,12 +84,12 @@ longp = {"Status": 0, "AD": False, "Answer": [
 r4 = c._reduce(longp, tok)
 assert r4["contains_token"] is False and r4["verified"] is False, r4
 assert len(r4["records"][0]) == 512  # stored copy still truncated
-# A genuinely published long key=value record still verifies.
+# A long record merely ending in "=token" never verifies.
 real_long = "k" * 600 + "=" + tok
 realp = {"Status": 0, "AD": False, "Answer": [
     {"type": 16, "TTL": 60,
      "data": '"' + real_long[:255] + '" "' + real_long[255:] + '"'}]}
-assert c._reduce(realp, tok)["verified"] is True
+assert c._reduce(realp, tok)["verified"] is False
 print("OK: 28 checks passed")
 
 # Reviewer regression (rejected 20 Dec 2026): a wallet that did not
@@ -109,12 +111,14 @@ assert not c._token_bound_to_sender("genlayer-attest=" + A_cs, B)
 bound = {"Status": 0, "AD": False, "Answer": [
     {"type": 16, "TTL": 60, "data": '"' + tok_a + '"'}]}
 assert c._reduce(bound, tok_a)["verified"] is True
-# Binding at the end of a multi-chunk >512 value still verifies, and
-# the stored copy stays truncated.
-long_bound = "k" * 600 + ";" + tok_a
-lb = {"Status": 0, "AD": False, "Answer": [
-    {"type": 16, "TTL": 60,
-     "data": '"' + long_bound[:255] + '" "' + long_bound[255:] + '"'}]}
-rlb = c._reduce(lb, tok_a)
-assert rlb["verified"] is True and len(rlb["records"][0]) == 512, rlb
+# Steward regression (rejected 27 Dec 2026): the only TXT value is
+# "notice=genlayer-attest=<caller>"; the domain never published the
+# wallet-binding value itself, so it must NOT verify. Same for a
+# ";"-segment embedding.
+for fake in ("notice=" + tok_a, "k" * 600 + ";" + tok_a):
+    fp = {"Status": 0, "AD": False, "Answer": [
+        {"type": 16, "TTL": 60,
+         "data": '"' + fake[:255] + '" "' + fake[255:] + '"'}]}
+    rf = c._reduce(fp, tok_a)
+    assert rf["contains_token"] is False and rf["verified"] is False, rf
 print("OK: wallet-binding regression passed")

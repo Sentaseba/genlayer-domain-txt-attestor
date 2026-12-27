@@ -141,15 +141,13 @@ class DomainTxtAttestor(gl.contract.Contract):
         return "".join(parts)
 
     def _token_present(self, records, token: str) -> bool:
+        # Exact whole-value match only. A suffix/segment match would let
+        # an unrelated record such as "notice=genlayer-attest=<caller>"
+        # verify a wallet binding the domain never published as its own
+        # TXT value (steward rejection, 27 Dec 2026).
         for record in records:
             if record == token:
                 return True
-            # key=value form, e.g. "gl-verify=<token>"
-            if record.endswith("=" + token):
-                return True
-            for segment in record.split(";"):
-                if segment.strip() == token:
-                    return True
         return False
 
     def _reduce(self, payload, token: str) -> dict:
