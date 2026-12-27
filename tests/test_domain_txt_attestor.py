@@ -122,3 +122,20 @@ for fake in ("notice=" + tok_a, "k" * 600 + ";" + tok_a):
     rf = c._reduce(fp, tok_a)
     assert rf["contains_token"] is False and rf["verified"] is False, rf
 print("OK: wallet-binding regression passed")
+
+# Audit 27 Dec 2026 round 2: CNAME target TXT must not attest the
+# queried name; key case must not split; verifying record stored.
+cname = {"Status": 0, "AD": False, "Answer": [
+    {"name": "victim.example.", "type": 5, "TTL": 60, "data": "attacker.example."},
+    {"name": "attacker.example.", "type": 16, "TTL": 60, "data": '"' + tok_a + '"'}]}
+assert c._reduce(cname, tok_a, "victim.example")["verified"] is False
+own = {"Status": 0, "AD": False, "Answer": [
+    {"name": "victim.example.", "type": 16, "TTL": 60, "data": '"' + tok_a + '"'}]}
+assert c._reduce(own, tok_a, "victim.example")["verified"] is True
+assert c._key("example.com", "genlayer-attest=0xAa") == c._key("example.com", "genlayer-attest=0xaa")
+many = {"Status": 0, "AD": False, "Answer": [
+    {"name": "example.com.", "type": 16, "TTL": 60, "data": '"a%02d"' % i} for i in range(25)] + [
+    {"name": "example.com.", "type": 16, "TTL": 60, "data": '"' + tok_a + '"'}]}
+rm = c._reduce(many, tok_a, "example.com")
+assert rm["verified"] is True and tok_a in rm["records"], rm
+print("OK: audit round 2 passed")

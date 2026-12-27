@@ -105,7 +105,9 @@ class DomainTxtAttestor(gl.contract.Contract):
         return named == str(sender).strip().lower() and len(named) == 42
 
     def _key(self, domain: str, token: str) -> str:
-        return domain + "|" + token
+        # Address case in the token must not split one binding into
+        # several keys (checksummed vs lowercase spellings).
+        return domain + "|" + token.lower()
 
     # -- reduction ----------------------------------------------------------
     def _normalise_record(self, data: str) -> str:
@@ -150,7 +152,7 @@ class DomainTxtAttestor(gl.contract.Contract):
                 return True
         return False
 
-    def _reduce(self, payload, token: str) -> dict:
+    def _reduce(self, payload, token: str, domain: str = "") -> dict:
         reduced = {
             "status": -1, "ad": False, "records": [],
             "contains_token": False, "verified": False,
@@ -171,6 +173,13 @@ class DomainTxtAttestor(gl.contract.Contract):
                     continue
                 if answer.get("type") != TXT_TYPE:
                     continue
+                # Only TXT answers for the queried name itself count.
+                # A CNAME target's TXT set is a different name's records
+                # and must not attest this domain.
+                if domain:
+                    ans_name = str(answer.get("name") or "").strip().lower().rstrip(".")
+                    if ans_name != domain:
+                        continue
                 record = self._normalise_record(str(answer.get("data") or ""))
                 if record and record not in records:
                     records.append(record)
@@ -178,8 +187,12 @@ class DomainTxtAttestor(gl.contract.Contract):
         # Match against the complete normalised values first; only the
         # stored copy is truncated to MAX_RECORD_LEN per record.
         reduced["contains_token"] = self._token_present(records, token)
-        reduced["records"] = [r[:MAX_RECORD_LEN]
-                              for r in records[:MAX_RECORDS]]
+        stored = records[:MAX_RECORDS]
+        if reduced["contains_token"] and token not in stored:
+            # The record that verified must survive into the stored
+            # audit trail even when the TXT set is large.
+            stored = [token] + stored[:MAX_RECORDS - 1]
+        reduced["records"] = [r[:MAX_RECORD_LEN] for r in stored]
         reduced["verified"] = status == 0 and reduced["contains_token"]
         return reduced
 
@@ -189,14 +202,14 @@ class DomainTxtAttestor(gl.contract.Contract):
             body = gl.nondet.web.render(url, mode="text")
         except Exception:
             # A failed read proves nothing about the domain.
-            return self._reduce(None, token)
+            return self._reduce(None, token, domain)
         if body is None:
-            return self._reduce(None, token)
+            return self._reduce(None, token, domain)
         try:
             payload = json.loads(str(body))
         except Exception:
-            return self._reduce(None, token)
-        return self._reduce(payload, token)
+            return self._reduce(None, token, domain)
+        return self._reduce(payload, token, domain)
 
     # -- write ---------------------------------------------------------------
     @gl.public.write
